@@ -1,5 +1,5 @@
 export interface Expense {
-  id: number;
+  id: string;
   date: string; // YYYY-MM-DD
   time: string; // HH:MM
   amount: number;

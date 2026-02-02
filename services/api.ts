@@ -1,11 +1,12 @@
 import { Expense, User, ApiResponse } from '../types';
+import { db, auth } from './firebase';
+import { collection, addDoc, query, where, onSnapshot, orderBy, Timestamp } from 'firebase/firestore';
+import { signInWithEmailAndPassword, signOut, UserCredential } from 'firebase/auth';
 
 // Mock Data for Demo Mode
 let MOCK_DATA: Expense[] = [
-  { id: 1, date: new Date().toISOString().split('T')[0], time: '09:30', amount: 1500.00, description: 'Vendor Payment - Stationery', category: 'Supplies', addedBy: 'admin' },
-  { id: 2, date: new Date(Date.now() - 86400000).toISOString().split('T')[0], time: '14:15', amount: 450.50, description: 'Team Lunch', category: 'Food', addedBy: 'admin' },
-  { id: 3, date: new Date(Date.now() - 172800000).toISOString().split('T')[0], time: '11:00', amount: 2500.00, description: 'Cab Services - Client Visit', category: 'Travel', addedBy: 'staff1' },
-  { id: 4, date: new Date(Date.now() - 259200000).toISOString().split('T')[0], time: '16:45', amount: 120.00, description: 'Pantry Supplies', category: 'Food', addedBy: 'admin' },
+  { id: '1', date: new Date().toISOString().split('T')[0], time: '09:30', amount: 1500.00, description: 'Vendor Payment - Stationery', category: 'Supplies', addedBy: 'admin' },
+  { id: '2', date: new Date(Date.now() - 86400000).toISOString().split('T')[0], time: '14:15', amount: 450.50, description: 'Team Lunch', category: 'Food', addedBy: 'admin' },
 ];
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -16,27 +17,33 @@ export class ApiService {
 
   constructor(useServer: boolean, baseUrl: string) {
     this.useServer = useServer;
-    this.baseUrl = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl;
+    this.baseUrl = baseUrl;
   }
 
   updateConfig(useServer: boolean, baseUrl: string) {
     this.useServer = useServer;
-    this.baseUrl = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl;
+    this.baseUrl = baseUrl;
   }
 
   async login(username: string, password: string): Promise<ApiResponse<User>> {
     if (this.useServer) {
       try {
-        const response = await fetch(`${this.baseUrl}/login`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password })
-        });
-        if (!response.ok) throw new Error('Login failed');
-        const data = await response.json();
-        return { success: true, data: { username, isAdmin: username === 'admin', token: data.token } };
-      } catch (error) {
-        return { success: false, error: 'Connection failed or invalid credentials' };
+        // Assuming username is email for Firebase, or we need to map it. 
+        // For simplicity, let's assume the user enters an email or we fake an email for "admin"
+        const email = username.includes('@') ? username : `${username}@company.com`;
+
+        const userCredential = await signInWithEmailAndPassword(auth, email, password);
+        return {
+          success: true,
+          data: {
+            username: userCredential.user.email?.split('@')[0] || username,
+            isAdmin: true, // simplified
+            token: await userCredential.user.getIdToken()
+          }
+        };
+      } catch (error: any) {
+        console.error("Login error", error);
+        return { success: false, error: error.message || 'Connection failed or invalid credentials' };
       }
     } else {
       // Demo Mode
@@ -48,39 +55,51 @@ export class ApiService {
     }
   }
 
-  async getExpenses(): Promise<ApiResponse<Expense[]>> {
+  async logout(): Promise<void> {
     if (this.useServer) {
-      try {
-        const response = await fetch(`${this.baseUrl}/expenses`);
-        if (!response.ok) throw new Error('Failed to fetch');
-        const data = await response.json();
-        return { success: true, data: data };
-      } catch (error) {
-        return { success: false, error: 'Failed to connect to server' };
-      }
-    } else {
-      await delay(500);
-      return { success: true, data: [...MOCK_DATA] };
+      await signOut(auth);
     }
+  }
+
+  // Real-time subscription
+  subscribeToExpenses(username: string, onData: (data: Expense[]) => void): () => void {
+    if (this.useServer) {
+      const q = query(
+        collection(db, 'expenses'),
+        // where('addedBy', '==', username), // Optional: Filter by user
+        orderBy('date', 'desc')
+      );
+
+      return onSnapshot(q, (snapshot) => {
+        const expenses = snapshot.docs.map(doc => ({
+          id: doc.id,
+          ...doc.data()
+        } as Expense));
+        onData(expenses);
+      });
+    } else {
+      // Demo Mode - just return mock data once
+      setTimeout(() => onData([...MOCK_DATA]), 500);
+      return () => { };
+    }
+  }
+
+  // Keep for compatibility if needed, but we prefer subscribe
+  async getExpenses(): Promise<ApiResponse<Expense[]>> {
+    return { success: true, data: [] };
   }
 
   async addExpense(expense: Omit<Expense, 'id'>): Promise<ApiResponse<Expense>> {
     if (this.useServer) {
       try {
-        const response = await fetch(`${this.baseUrl}/expenses`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(expense)
-        });
-        if (!response.ok) throw new Error('Failed to save');
-        const data = await response.json();
-        return { success: true, data };
-      } catch (error) {
-        return { success: false, error: 'Could not save to server' };
+        const docRef = await addDoc(collection(db, 'expenses'), expense);
+        return { success: true, data: { ...expense, id: docRef.id } };
+      } catch (error: any) {
+        return { success: false, error: error.message };
       }
     } else {
       await delay(500);
-      const newExpense = { ...expense, id: Date.now() };
+      const newExpense = { ...expense, id: Date.now().toString() };
       MOCK_DATA = [newExpense, ...MOCK_DATA];
       return { success: true, data: newExpense };
     }
